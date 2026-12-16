@@ -658,7 +658,7 @@ class SoundManager {
 const sound = new SoundManager();
 
 // --- 2. GAME CONSTANTS & PRESETS ---
-const ARENA_RADIUS = 2800;
+const ARENA_RADIUS = 3360; // 20% maior que o original (2800 * 1.2)
 const BOT_COUNT = 19;
 const INITIAL_FOOD_COUNT = 650;
 const MAX_POWERUPS = 14;
@@ -685,29 +685,41 @@ const POWERUP_TYPES = {
         id: 'MAGNET',
         label: 'Ímã Cósmico',
         color: '#00d2ff',
-        duration: 10,
-        symbol: '🧲'
+        duration: 20,
+        symbol: '🧲',
+        weight: 1.0
     },
     TURBO: {
         id: 'TURBO',
         label: 'Velocidade Turbo',
         color: '#ffd000',
-        duration: 8,
-        symbol: '⚡'
+        duration: 16,
+        symbol: '⚡',
+        weight: 1.0
     },
     MULTIPLIER: {
         id: 'MULTIPLIER',
         label: 'Massa 2x',
         color: '#d946ef',
-        duration: 10,
-        symbol: '2X'
+        duration: 20,
+        symbol: '2X',
+        weight: 1.0
+    },
+    MULTIPLIER_5X: {
+        id: 'MULTIPLIER_5X',
+        label: 'Massa 5x',
+        color: '#ff6b00',
+        duration: 20,
+        symbol: '5X',
+        weight: 0.35
     },
     GHOST: {
         id: 'GHOST',
         label: 'Escudo Fantasma',
         color: '#22c55e',
-        duration: 6,
-        symbol: '🛡️'
+        duration: 12,
+        symbol: '🛡️',
+        weight: 1.0
     }
 };
 
@@ -767,7 +779,10 @@ const camera = {
 const input = {
     mouseX: width / 2,
     mouseY: height / 2,
-    boosting: false
+    boosting: false,
+    useGamepadSteering: false,
+    gamepadAngle: 0,
+    gamepadBoosting: false
 };
 
 // Stats tracking
@@ -791,6 +806,47 @@ function randomPointInArena(margin = 200) {
         x: Math.cos(angle) * r,
         y: Math.sin(angle) * r
     };
+}
+
+function findSafeBotSpawn() {
+    let bestPos = randomPointInArena(500);
+    const safePlayerHeadDistSq = 900 * 900;
+    const safePlayerBodyDistSq = 450 * 450;
+    const safeBotHeadDistSq = 350 * 350;
+
+    for (let attempt = 0; attempt < 40; attempt++) {
+        const candidate = randomPointInArena(500);
+        let safe = true;
+
+        if (player && !player.dead) {
+            if (distSq(candidate.x, candidate.y, player.x, player.y) < safePlayerHeadDistSq) {
+                safe = false;
+            } else {
+                for (let i = 0; i < player.segments.length; i += 3) {
+                    const seg = player.segments[i];
+                    if (distSq(candidate.x, candidate.y, seg.x, seg.y) < safePlayerBodyDistSq) {
+                        safe = false;
+                        break;
+                    }
+                }
+            }
+        }
+
+        if (safe) {
+            for (const other of snakes) {
+                if (other.dead) continue;
+                if (distSq(candidate.x, candidate.y, other.x, other.y) < safeBotHeadDistSq) {
+                    safe = false;
+                    break;
+                }
+            }
+        }
+
+        bestPos = candidate;
+        if (safe) break;
+    }
+
+    return bestPos;
 }
 
 function normalizeAngle(a) {
@@ -834,8 +890,19 @@ function spawnFood(x, y, value = 1, customColor = null) {
 }
 
 function spawnPowerup() {
-    const keys = Object.keys(POWERUP_TYPES);
-    const type = POWERUP_TYPES[keys[Math.floor(Math.random() * keys.length)]];
+    const values = Object.values(POWERUP_TYPES);
+    const totalWeight = values.reduce((sum, item) => sum + (item.weight || 1), 0);
+    let roll = Math.random() * totalWeight;
+    let type = values[0];
+
+    for (const item of values) {
+        roll -= (item.weight || 1);
+        if (roll <= 0) {
+            type = item;
+            break;
+        }
+    }
+
     const pos = randomPointInArena(250);
     powerups.push({
         x: pos.x,
@@ -870,7 +937,7 @@ class Snake {
         this.skin = skin;
         this.isPlayer = isPlayer;
 
-        const spawn = randomPointInArena(500);
+        const spawn = isPlayer ? randomPointInArena(500) : findSafeBotSpawn();
         this.x = spawn.x;
         this.y = spawn.y;
         this.angle = Math.random() * Math.PI * 2;
@@ -934,10 +1001,15 @@ class Snake {
 
         // Determine steering & boost
         if (this.isPlayer && gameState === 'PLAYING') {
-            const worldMouseX = camera.x + (input.mouseX - width / 2) / camera.zoom;
-            const worldMouseY = camera.y + (input.mouseY - height / 2) / camera.zoom;
-            this.targetAngle = Math.atan2(worldMouseY - this.y, worldMouseX - this.x);
-            this.isBoosting = input.boosting && (this.score > 25 || this.hasEffect('TURBO'));
+            if (input.useGamepadSteering) {
+                this.targetAngle = input.gamepadAngle;
+            } else {
+                const worldMouseX = camera.x + (input.mouseX - width / 2) / camera.zoom;
+                const worldMouseY = camera.y + (input.mouseY - height / 2) / camera.zoom;
+                this.targetAngle = Math.atan2(worldMouseY - this.y, worldMouseX - this.x);
+            }
+            const wantBoost = input.boosting || input.gamepadBoosting;
+            this.isBoosting = wantBoost && (this.score > 25 || this.hasEffect('TURBO'));
             sound.setBoostHum(this.isBoosting);
         } else {
             this.updateBotAI(dt);
@@ -998,6 +1070,7 @@ class Snake {
             const dx = prev.x - curr.x;
             const dy = prev.y - curr.y;
             const dist = Math.hypot(dx, dy);
+
             if (dist > spacing) {
                 const angle = Math.atan2(dy, dx);
                 curr.x = prev.x - Math.cos(angle) * spacing;
@@ -1038,7 +1111,7 @@ class Snake {
                 f.y += Math.sin(pullAngle) * pullSpeed * dt;
 
                 if (dSq < eatRange * eatRange) {
-                    const mult = this.hasEffect('MULTIPLIER') ? 2 : 1;
+                    const mult = this.hasEffect('MULTIPLIER_5X') ? 5 : (this.hasEffect('MULTIPLIER') ? 2 : 1);
                     this.score += f.value * mult;
                     if (this.isPlayer) {
                         sound.playEat(f.value >= 3);
@@ -1635,12 +1708,94 @@ function updateHUD(dt) {
     }
 }
 
-// --- 12. MAIN GAME LOOP ---
+// --- 12. GAMEPAD POLLING (Bluetooth & Wired Controllers) ---
+function pollGamepad(dt) {
+    if (!navigator.getGamepads) return;
+    const gamepads = navigator.getGamepads();
+    let pad = null;
+
+    for (let i = 0; i < gamepads.length; i++) {
+        if (gamepads[i] && gamepads[i].connected) {
+            pad = gamepads[i];
+            break;
+        }
+    }
+
+    if (!pad) {
+        input.gamepadBoosting = false;
+        return;
+    }
+
+    // Permitir iniciar/reiniciar pelo botão Start (9) ou A/Cross (0) nas telas de menu
+    if (gameState !== 'PLAYING') {
+        if ((pad.buttons[0] && pad.buttons[0].pressed) || (pad.buttons[9] && pad.buttons[9].pressed)) {
+            if (!pad._menuPressed) {
+                pad._menuPressed = true;
+                startGame();
+            }
+        } else {
+            pad._menuPressed = false;
+        }
+        input.gamepadBoosting = false;
+        return;
+    }
+
+    const deadzone = 0.22;
+
+    // 1. Direção: Analógico Esquerdo (eixos 0 e 1) + Direcionais D-Pad (botões 12, 13, 14, 15)
+    let dirX = 0;
+    let dirY = 0;
+
+    const lx = pad.axes[0] || 0;
+    const ly = pad.axes[1] || 0;
+    if (Math.hypot(lx, ly) > deadzone) {
+        dirX += lx;
+        dirY += ly;
+    }
+
+    // D-Pad padrão (12: Cima, 13: Baixo, 14: Esquerda, 15: Direita)
+    if (pad.buttons[12] && pad.buttons[12].pressed) dirY -= 1;
+    if (pad.buttons[13] && pad.buttons[13].pressed) dirY += 1;
+    if (pad.buttons[14] && pad.buttons[14].pressed) dirX -= 1;
+    if (pad.buttons[15] && pad.buttons[15].pressed) dirX += 1;
+
+    // Suporte extra para eixos de D-Pad em controles genéricos (eixo 9 / POV hat)
+    if (pad.axes.length > 9 && pad.axes[9] !== undefined && Math.abs(pad.axes[9]) <= 1.05) {
+        const hat = pad.axes[9];
+        if (hat >= -1 && hat <= 1) {
+            const hatAngle = (hat + 1) * Math.PI - Math.PI / 2;
+            dirX += Math.cos(hatAngle);
+            dirY += Math.sin(hatAngle);
+        }
+    }
+
+    if (Math.hypot(dirX, dirY) > 0.1) {
+        input.useGamepadSteering = true;
+        input.gamepadAngle = Math.atan2(dirY, dirX);
+    }
+
+    // 2. Zoom: Analógico Direito vertical (eixo 3 na maioria dos controles, ou eixo 2/5 como fallback)
+    const ry = pad.axes.length > 3 ? (pad.axes[3] || 0) : 0;
+    if (Math.abs(ry) > deadzone) {
+        // Movimento vertical para cima (ry < 0) aumenta o zoom; para baixo (ry > 0) reduz o zoom
+        const zoomSpeed = 1.15;
+        camera.targetZoom = Math.max(0.55, Math.min(1.65, camera.targetZoom - ry * zoomSpeed * dt));
+    }
+
+    // 3. Aceleração (Boost) nos botões de ação principais (A/X, B/O, R1, R2, L1, L2)
+    const boostButtons = [0, 1, 2, 3, 4, 5, 6, 7];
+    input.gamepadBoosting = boostButtons.some(idx => pad.buttons[idx] && pad.buttons[idx].pressed);
+}
+
+// --- 13. MAIN GAME LOOP ---
 let lastTime = performance.now();
 
 function gameLoop(now) {
     const dt = Math.min(0.05, (now - lastTime) / 1000);
     lastTime = now;
+
+    // Poll connected joystick/gamepad
+    pollGamepad(dt);
 
     // Maintain food and powerup populations
     while (foods.length < INITIAL_FOOD_COUNT) {
@@ -1712,16 +1867,18 @@ function gameLoop(now) {
     requestAnimationFrame(gameLoop);
 }
 
-// --- 13. EVENT LISTENERS (Controls & UI) ---
+// --- 14. EVENT LISTENERS (Controls & UI) ---
 window.addEventListener('mousemove', (e) => {
     input.mouseX = e.clientX;
     input.mouseY = e.clientY;
+    input.useGamepadSteering = false;
 });
 
 window.addEventListener('touchmove', (e) => {
     if (e.touches.length > 0) {
         input.mouseX = e.touches[0].clientX;
         input.mouseY = e.touches[0].clientY;
+        input.useGamepadSteering = false;
     }
 }, { passive: true });
 
